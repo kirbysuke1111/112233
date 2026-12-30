@@ -1,0 +1,53 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="UTF-8">
+  <title>動画再生</title>
+  <style>
+    body {
+      font-family: sans-serif;
+      max-width: 720px;
+      margin: 40px auto;
+      padding: 0 16px;
+    }
+    #videoInput {
+      display: none;
+    }
+    #pickBtn {
+      display: inline-block;
+      padding: 8px 16px;
+      border: 1px solid #888;
+      border-radius: 4px;
+      background: #f0f0f0;
+      cursor: pointer;
+    }
+    video {
+      width: 100%;
+      margin-top: 16px;
+      background: #000;
+    }
+  </style>
+</head>
+<body>
+  <label id="pickBtn" for="videoInput">ファイルを選択</label>
+  <input type="file" id="videoInput" accept="video/*">
+  <video id="player" controls></video>
+
+  <script>
+    const input = document.getElementById('videoInput');
+    const pickBtn = document.getElementById('pickBtn');
+    const player = document.getElementById('player');
+
+    input.addEventListener('change', () => {
+      const file = input.files[0];
+      if (!file) return;
+
+      player.src = URL.createObjectURL(file);
+      player.play();
+
+      input.value = '';
+      pickBtn.remove();
+    });
+  </script>
+</body>
+</html>
