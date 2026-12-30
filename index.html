@@ -16,12 +16,29 @@
     .btn {
       display: inline-block;
       padding: 8px 16px;
-      margin-right: 8px;
       border: 1px solid #888;
       border-radius: 4px;
       background: #f0f0f0;
       font-size: 14px;
       cursor: pointer;
+    }
+    #historySection {
+      margin-top: 12px;
+    }
+    #historyList {
+      list-style: none;
+      padding: 0;
+      margin: 6px 0 0;
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+    .history-btn {
+      width: 100%;
+      text-align: left;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
     }
     video {
       width: 100%;
@@ -32,54 +49,79 @@
 </head>
 <body>
   <div id="controls">
-    <button type="button" id="restoreBtn" class="btn" hidden></button>
     <button type="button" id="pickBtn" class="btn">ファイルを選択</button>
     <input type="file" id="videoInput" accept="video/*">
+    <div id="historySection" hidden>
+      <div>履歴から再生</div>
+      <ul id="historyList"></ul>
+    </div>
   </div>
   <video id="player" controls></video>
 
   <script>
     const DB_NAME = 'video-player-db';
-    const STORE_NAME = 'handles';
-    const KEY_NAME = 'lastVideo';
+    const DB_VERSION = 2;
+    const STORE_NAME = 'history';
+    const KEY_NAME = 'items';
+    const MAX_HISTORY = 10;
 
     const controls = document.getElementById('controls');
-    const restoreBtn = document.getElementById('restoreBtn');
     const pickBtn = document.getElementById('pickBtn');
     const input = document.getElementById('videoInput');
+    const historySection = document.getElementById('historySection');
+    const historyList = document.getElementById('historyList');
     const player = document.getElementById('player');
-
-    let savedHandle = null;
 
     function openDb() {
       return new Promise((resolve, reject) => {
-        const req = indexedDB.open(DB_NAME, 1);
+        const req = indexedDB.open(DB_NAME, DB_VERSION);
         req.onupgradeneeded = () => {
-          req.result.createObjectStore(STORE_NAME);
+          const db = req.result;
+          if (!db.objectStoreNames.contains(STORE_NAME)) {
+            db.createObjectStore(STORE_NAME);
+          }
         };
         req.onsuccess = () => resolve(req.result);
         req.onerror = () => reject(req.error);
       });
     }
 
-    async function saveHandle(handle) {
-      const db = await openDb();
-      return new Promise((resolve, reject) => {
-        const tx = db.transaction(STORE_NAME, 'readwrite');
-        tx.objectStore(STORE_NAME).put(handle, KEY_NAME);
-        tx.oncomplete = () => resolve();
-        tx.onerror = () => reject(tx.error);
-      });
-    }
-
-    async function loadHandle() {
+    async function loadHistory() {
       const db = await openDb();
       return new Promise((resolve, reject) => {
         const tx = db.transaction(STORE_NAME, 'readonly');
         const req = tx.objectStore(STORE_NAME).get(KEY_NAME);
-        req.onsuccess = () => resolve(req.result || null);
+        req.onsuccess = () => resolve(Array.isArray(req.result) ? req.result : []);
         req.onerror = () => reject(req.error);
       });
+    }
+
+    async function saveHistory(handles) {
+      const db = await openDb();
+      return new Promise((resolve, reject) => {
+        const tx = db.transaction(STORE_NAME, 'readwrite');
+        tx.objectStore(STORE_NAME).put(handles, KEY_NAME);
+        tx.oncomplete = () => resolve();
+        reqErrorHandler(tx, reject);
+      });
+    }
+
+    function reqErrorHandler(tx, reject) {
+      tx.onerror = () => reject(tx.error);
+      tx.onabort = () => reject(tx.error);
+    }
+
+    async function pushToHistory(newHandle) {
+      const current = await loadHistory().catch(() => []);
+      const filtered = [];
+      for (const item of current) {
+        try {
+          if (await item.isSameEntry(newHandle)) continue;
+        } catch {}
+        filtered.push(item);
+      }
+      const updated = [newHandle, ...filtered].slice(0, MAX_HISTORY);
+      await saveHistory(updated).catch(() => {});
     }
 
     function playFile(file) {
@@ -88,29 +130,43 @@
       controls.remove();
     }
 
+    function renderHistory(handles) {
+      historyList.innerHTML = '';
+      if (!handles.length) {
+        historySection.hidden = true;
+        return;
+      }
+      for (const handle of handles) {
+        const li = document.createElement('li');
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'btn history-btn';
+        btn.textContent = handle.name;
+        btn.addEventListener('click', async () => {
+          try {
+            let perm = await handle.queryPermission({ mode: 'read' });
+            if (perm !== 'granted') {
+              perm = await handle.requestPermission({ mode: 'read' });
+            }
+            if (perm !== 'granted') return;
+            const file = await handle.getFile();
+            await pushToHistory(handle);
+            playFile(file);
+          } catch {}
+        });
+        li.appendChild(btn);
+        historyList.appendChild(li);
+      }
+      historySection.hidden = false;
+    }
+
     async function init() {
       if (!('showOpenFilePicker' in window)) return;
       try {
-        savedHandle = await loadHandle();
-        if (savedHandle) {
-          restoreBtn.textContent = `前回の動画を再生（${savedHandle.name}）`;
-          restoreBtn.hidden = false;
-        }
+        const handles = await loadHistory();
+        renderHistory(handles);
       } catch {}
     }
-
-    restoreBtn.addEventListener('click', async () => {
-      if (!savedHandle) return;
-      try {
-        let perm = await savedHandle.queryPermission({ mode: 'read' });
-        if (perm !== 'granted') {
-          perm = await savedHandle.requestPermission({ mode: 'read' });
-        }
-        if (perm !== 'granted') return;
-        const file = await savedHandle.getFile();
-        playFile(file);
-      } catch {}
-    });
 
     pickBtn.addEventListener('click', async () => {
       if ('showOpenFilePicker' in window) {
@@ -121,7 +177,7 @@
               accept: { 'video/*': ['.mp4', '.webm', '.mov', '.mkv', '.m4v', '.avi'] }
             }]
           });
-          await saveHandle(handle).catch(() => {});
+          await pushToHistory(handle);
           const file = await handle.getFile();
           playFile(file);
         } catch {}
