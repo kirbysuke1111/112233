@@ -13,12 +13,14 @@
     #videoInput {
       display: none;
     }
-    #pickBtn {
+    .btn {
       display: inline-block;
       padding: 8px 16px;
+      margin-right: 8px;
       border: 1px solid #888;
       border-radius: 4px;
       background: #f0f0f0;
+      font-size: 14px;
       cursor: pointer;
     }
     video {
@@ -29,25 +31,113 @@
   </style>
 </head>
 <body>
-  <label id="pickBtn" for="videoInput">ファイルを選択</label>
-  <input type="file" id="videoInput" accept="video/*">
+  <div id="controls">
+    <button type="button" id="restoreBtn" class="btn" hidden></button>
+    <button type="button" id="pickBtn" class="btn">ファイルを選択</button>
+    <input type="file" id="videoInput" accept="video/*">
+  </div>
   <video id="player" controls></video>
 
   <script>
-    const input = document.getElementById('videoInput');
+    const DB_NAME = 'video-player-db';
+    const STORE_NAME = 'handles';
+    const KEY_NAME = 'lastVideo';
+
+    const controls = document.getElementById('controls');
+    const restoreBtn = document.getElementById('restoreBtn');
     const pickBtn = document.getElementById('pickBtn');
+    const input = document.getElementById('videoInput');
     const player = document.getElementById('player');
+
+    let savedHandle = null;
+
+    function openDb() {
+      return new Promise((resolve, reject) => {
+        const req = indexedDB.open(DB_NAME, 1);
+        req.onupgradeneeded = () => {
+          req.result.createObjectStore(STORE_NAME);
+        };
+        req.onsuccess = () => resolve(req.result);
+        req.onerror = () => reject(req.error);
+      });
+    }
+
+    async function saveHandle(handle) {
+      const db = await openDb();
+      return new Promise((resolve, reject) => {
+        const tx = db.transaction(STORE_NAME, 'readwrite');
+        tx.objectStore(STORE_NAME).put(handle, KEY_NAME);
+        tx.oncomplete = () => resolve();
+        tx.onerror = () => reject(tx.error);
+      });
+    }
+
+    async function loadHandle() {
+      const db = await openDb();
+      return new Promise((resolve, reject) => {
+        const tx = db.transaction(STORE_NAME, 'readonly');
+        const req = tx.objectStore(STORE_NAME).get(KEY_NAME);
+        req.onsuccess = () => resolve(req.result || null);
+        req.onerror = () => reject(req.error);
+      });
+    }
+
+    function playFile(file) {
+      player.src = URL.createObjectURL(file);
+      player.play().catch(() => {});
+      controls.remove();
+    }
+
+    async function init() {
+      if (!('showOpenFilePicker' in window)) return;
+      try {
+        savedHandle = await loadHandle();
+        if (savedHandle) {
+          restoreBtn.textContent = `前回の動画を再生（${savedHandle.name}）`;
+          restoreBtn.hidden = false;
+        }
+      } catch {}
+    }
+
+    restoreBtn.addEventListener('click', async () => {
+      if (!savedHandle) return;
+      try {
+        let perm = await savedHandle.queryPermission({ mode: 'read' });
+        if (perm !== 'granted') {
+          perm = await savedHandle.requestPermission({ mode: 'read' });
+        }
+        if (perm !== 'granted') return;
+        const file = await savedHandle.getFile();
+        playFile(file);
+      } catch {}
+    });
+
+    pickBtn.addEventListener('click', async () => {
+      if ('showOpenFilePicker' in window) {
+        try {
+          const [handle] = await window.showOpenFilePicker({
+            types: [{
+              description: '動画ファイル',
+              accept: { 'video/*': ['.mp4', '.webm', '.mov', '.mkv', '.m4v', '.avi'] }
+            }]
+          });
+          await saveHandle(handle).catch(() => {});
+          const file = await handle.getFile();
+          playFile(file);
+        } catch {}
+      } else {
+        input.click();
+      }
+    });
 
     input.addEventListener('change', () => {
       const file = input.files[0];
       if (!file) return;
-
-      player.src = URL.createObjectURL(file);
-      player.play();
-
       input.value = '';
-      pickBtn.remove();
+      playFile(file);
     });
+
+    init();
   </script>
 </body>
 </html>
