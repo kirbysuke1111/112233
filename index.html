@@ -2,6 +2,7 @@
 <html lang="ja">
 <head>
   <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>動画再生</title>
   <style>
     body {
@@ -10,12 +11,17 @@
       margin: 40px auto;
       padding: 0 16px;
     }
-    #videoInput {
+    .hidden-input {
       display: none;
+    }
+    .row {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
     }
     .btn {
       display: inline-block;
-      padding: 8px 16px;
+      padding: 10px 14px;
       border: 1px solid #888;
       border-radius: 4px;
       background: #f0f0f0;
@@ -23,7 +29,12 @@
       cursor: pointer;
     }
     #historySection {
-      margin-top: 12px;
+      margin-top: 14px;
+    }
+    #hint {
+      margin-top: 6px;
+      font-size: 13px;
+      color: #444;
     }
     #historyList {
       list-style: none;
@@ -49,110 +60,84 @@
 </head>
 <body>
   <div id="controls">
-    <button type="button" id="pickBtn" class="btn">ファイルを選択</button>
-    <input type="file" id="videoInput" accept="video/*">
+    <div class="row">
+      <label class="btn" for="videoInput">ファイルを選択</label>
+      <button type="button" id="exportBtn" class="btn">履歴を書き出し</button>
+      <label class="btn" for="importInput">履歴を読み込み</label>
+    </div>
+    <input type="file" id="videoInput" class="hidden-input" accept="video/*">
+    <input type="file" id="importInput" class="hidden-input" accept="application/json,.json">
+    <div id="hint" hidden></div>
     <div id="historySection" hidden>
-      <div>履歴から再生</div>
+      <div>履歴リスト</div>
       <ul id="historyList"></ul>
     </div>
   </div>
-  <video id="player" controls></video>
+  <video id="player" controls playsinline></video>
 
   <script>
-    const DB_NAME = 'video-player-db';
-    const DB_VERSION = 2;
-    const STORE_NAME = 'history';
-    const KEY_NAME = 'items';
+    const STORAGE_KEY = 'video-player-portable-history-v1';
     const MAX_HISTORY = 10;
 
     const controls = document.getElementById('controls');
-    const pickBtn = document.getElementById('pickBtn');
-    const input = document.getElementById('videoInput');
+    const videoInput = document.getElementById('videoInput');
+    const importInput = document.getElementById('importInput');
+    const exportBtn = document.getElementById('exportBtn');
+    const hint = document.getElementById('hint');
     const historySection = document.getElementById('historySection');
     const historyList = document.getElementById('historyList');
     const player = document.getElementById('player');
 
-    function openDb() {
-      return new Promise((resolve, reject) => {
-        const req = indexedDB.open(DB_NAME, DB_VERSION);
-        req.onupgradeneeded = () => {
-          const db = req.result;
-          if (!db.objectStoreNames.contains(STORE_NAME)) {
-            db.createObjectStore(STORE_NAME);
-          }
-        };
-        req.onsuccess = () => resolve(req.result);
-        req.onerror = () => reject(req.error);
-      });
-    }
-
-    async function loadHistory() {
-      const db = await openDb();
-      return new Promise((resolve, reject) => {
-        const tx = db.transaction(STORE_NAME, 'readonly');
-        const req = tx.objectStore(STORE_NAME).get(KEY_NAME);
-        req.onsuccess = () => resolve(Array.isArray(req.result) ? req.result : []);
-        req.onerror = () => reject(req.error);
-      });
-    }
-
-    async function saveHistory(handles) {
-      const db = await openDb();
-      return new Promise((resolve, reject) => {
-        const tx = db.transaction(STORE_NAME, 'readwrite');
-        tx.objectStore(STORE_NAME).put(handles, KEY_NAME);
-        tx.oncomplete = () => resolve();
-        reqErrorHandler(tx, reject);
-      });
-    }
-
-    function reqErrorHandler(tx, reject) {
-      tx.onerror = () => reject(tx.error);
-      tx.onabort = () => reject(tx.error);
-    }
-
-    async function pushToHistory(newHandle) {
-      const current = await loadHistory().catch(() => []);
-      const filtered = [];
-      for (const item of current) {
-        try {
-          if (await item.isSameEntry(newHandle)) continue;
-        } catch {}
-        filtered.push(item);
+    function loadHistory() {
+      try {
+        const raw = localStorage.getItem(STORAGE_KEY);
+        const parsed = raw ? JSON.parse(raw) : [];
+        return Array.isArray(parsed) ? parsed : [];
+      } catch {
+        return [];
       }
-      const updated = [newHandle, ...filtered].slice(0, MAX_HISTORY);
-      await saveHistory(updated).catch(() => {});
     }
 
-    function playFile(file) {
-      player.src = URL.createObjectURL(file);
-      player.play().catch(() => {});
-      controls.remove();
+    function saveHistory(items) {
+      try {
+        localStorage.setItem(STORAGE_KEY, JSON.stringify(items));
+      } catch {}
     }
 
-    function renderHistory(handles) {
+    function isSameMeta(a, b) {
+      return a.name === b.name && a.size === b.size && a.lastModified === b.lastModified;
+    }
+
+    function recordFile(file) {
+      const meta = {
+        name: file.name,
+        size: file.size,
+        lastModified: file.lastModified
+      };
+      const current = loadHistory().filter((item) => !isSameMeta(item, meta));
+      const updated = [meta, ...current].slice(0, MAX_HISTORY);
+      saveHistory(updated);
+      return updated;
+    }
+
+    function renderHistory() {
+      const items = loadHistory();
       historyList.innerHTML = '';
-      if (!handles.length) {
+      exportBtn.hidden = items.length === 0;
+      if (!items.length) {
         historySection.hidden = true;
         return;
       }
-      for (const handle of handles) {
+      for (const item of items) {
         const li = document.createElement('li');
         const btn = document.createElement('button');
         btn.type = 'button';
         btn.className = 'btn history-btn';
-        btn.textContent = handle.name;
-        btn.addEventListener('click', async () => {
-          try {
-            let perm = await handle.queryPermission({ mode: 'read' });
-            if (perm !== 'granted') {
-              perm = await handle.requestPermission({ mode: 'read' });
-            }
-            if (perm !== 'granted') return;
-            const file = await handle.getFile();
-            await pushToHistory(handle);
-            playFile(file);
-          } catch {}
+        btn.textContent = item.name;
+        btn.addEventListener('click', () => {
+          hint.textContent = `「${item.name}」を選択してください`;
+          hint.hidden = false;
+          videoInput.click();
         });
         li.appendChild(btn);
         historyList.appendChild(li);
@@ -160,40 +145,49 @@
       historySection.hidden = false;
     }
 
-    async function init() {
-      if (!('showOpenFilePicker' in window)) return;
-      try {
-        const handles = await loadHistory();
-        renderHistory(handles);
-      } catch {}
-    }
-
-    pickBtn.addEventListener('click', async () => {
-      if ('showOpenFilePicker' in window) {
-        try {
-          const [handle] = await window.showOpenFilePicker({
-            types: [{
-              description: '動画ファイル',
-              accept: { 'video/*': ['.mp4', '.webm', '.mov', '.mkv', '.m4v', '.avi'] }
-            }]
-          });
-          await pushToHistory(handle);
-          const file = await handle.getFile();
-          playFile(file);
-        } catch {}
-      } else {
-        input.click();
-      }
-    });
-
-    input.addEventListener('change', () => {
-      const file = input.files[0];
+    videoInput.addEventListener('change', () => {
+      const file = videoInput.files[0];
       if (!file) return;
-      input.value = '';
-      playFile(file);
+      recordFile(file);
+      player.src = URL.createObjectURL(file);
+      player.play().catch(() => {});
+      videoInput.value = '';
+      controls.remove();
     });
 
-    init();
+    exportBtn.addEventListener('click', () => {
+      const items = loadHistory();
+      const blob = new Blob([JSON.stringify(items, null, 2)], { type: 'application/json' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = 'history.json';
+      a.click();
+      URL.revokeObjectURL(url);
+    });
+
+    importInput.addEventListener('change', async () => {
+      const file = importInput.files[0];
+      importInput.value = '';
+      if (!file) return;
+      try {
+        const parsed = JSON.parse(await file.text());
+        if (!Array.isArray(parsed)) return;
+        const valid = parsed.filter(
+          (item) => item && typeof item.name === 'string' && typeof item.size === 'number'
+        );
+        const merged = [...valid];
+        for (const existing of loadHistory()) {
+          if (!merged.some((m) => isSameMeta(m, existing))) {
+            merged.push(existing);
+          }
+        }
+        saveHistory(merged.slice(0, MAX_HISTORY));
+        renderHistory();
+      } catch {}
+    });
+
+    renderHistory();
   </script>
 </body>
 </html>
